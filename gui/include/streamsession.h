@@ -205,6 +205,19 @@ class StreamSession : public QObject
 		bool rumble_haptics_on;
 		float PS_TOUCHPAD_MAX_X, PS_TOUCHPAD_MAX_Y;
 		ChiakiControllerState keyboard_state;
+		ChiakiControllerState mouse_state;
+		bool mouse_look_active = false;
+		double mouse_look_sensitivity = 1.0;
+		double mouse_look_deadzone = 0.20;
+		double mouse_look_curve = 0.8;
+		double mouse_look_smoothing = 0.4;
+		bool mouse_look_invert_y = false;
+		int mouse_look_acc_x = 0, mouse_look_acc_y = 0;
+		double mouse_look_smooth_x = 0.0, mouse_look_smooth_y = 0.0;
+		QElapsedTimer mouse_look_clock;
+		QTimer *mouse_look_timer = nullptr;
+		void MouseLookTick();
+		void SetMouseButton(uint32_t bit, int analog, bool down);
 		ChiakiControllerState touch_state;
 		QMap<int, uint8_t> touch_tracker;
 		int8_t mouse_touch_id;
@@ -317,6 +330,10 @@ class StreamSession : public QObject
 		ChiakiPiDecoder *GetPiDecoder()	{ return pi_decoder; }
 #endif
 		void HandleKeyboardEvent(QKeyEvent *event);
+		bool MouseLookActive() const { return mouse_look_active; }
+		void SetMouseLookActive(bool active);
+		void ResetMouseLook();
+		void HandleRawMouse(int dx, int dy, uint16_t button_flags);
 		void HandleTouchEvent(QTouchEvent *event, qreal width, qreal height);
 		void HandleDpadTouchEvent(ChiakiControllerState *state, bool placeholder = false);
 		void HandleMouseReleaseEvent(QMouseEvent *event);

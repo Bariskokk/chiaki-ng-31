@@ -4,6 +4,8 @@
 #include <settings.h>
 #include <controllermanager.h>
 
+#include <mouselook_win.h>
+
 #include <chiaki/base64.h>
 #include <chiaki/streamconnection.h>
 #include <chiaki/remote/holepunch.h>
@@ -12,6 +14,9 @@
 #include "../../lib/src/utils.h"
 
 #include <QKeyEvent>
+#include <QSettings>
+#include <algorithm>
+#include <cmath>
 #include <QtMath>
 
 #include <cstring>
@@ -312,6 +317,28 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 	chiaki_controller_state_set_idle(&keyboard_state);
 	chiaki_controller_state_set_idle(&touch_state);
+	chiaki_controller_state_set_idle(&mouse_state);
+	{
+		// Mouse look settings (no UI): HKCU\Software\Chiaki\Chiaki, key settings/mouselook_*
+		QSettings ml(QStringLiteral("Chiaki"), QStringLiteral("Chiaki"));
+		mouse_look_active = ml.value("settings/mouselook_enabled", true).toBool();
+		mouse_look_sensitivity = std::clamp(ml.value("settings/mouselook_sensitivity", 1.0).toDouble(), 0.05, 20.0);
+		mouse_look_deadzone = std::clamp(ml.value("settings/mouselook_deadzone", 0.20).toDouble(), 0.0, 0.9);
+		mouse_look_curve = std::clamp(ml.value("settings/mouselook_curve", 0.8).toDouble(), 0.2, 3.0);
+		mouse_look_smoothing = std::clamp(ml.value("settings/mouselook_smoothing", 0.4).toDouble(), 0.0, 0.95);
+		mouse_look_invert_y = ml.value("settings/mouselook_invert_y", false).toBool();
+	}
+	mouse_look_acc_x = mouse_look_acc_y = 0;
+	mouse_look_smooth_x = mouse_look_smooth_y = 0.0;
+	mouse_look_timer = new QTimer(this);
+	mouse_look_timer->setTimerType(Qt::PreciseTimer);
+	mouse_look_timer->setInterval(4);
+	connect(mouse_look_timer, &QTimer::timeout, this, &StreamSession::MouseLookTick);
+	if(mouse_look_active)
+	{
+		mouse_look_clock.start();
+		mouse_look_timer->start();
+	}
 	touch_tracker=QMap<int, uint8_t>();
 	mouse_touch_id=-1;
 	dpad_touch_id =-1;
@@ -645,6 +672,8 @@ void StreamSession::GoHome()
 
 void StreamSession::HandleMousePressEvent(QMouseEvent *event)
 {
+	if(mouse_look_active)
+		return;
 	if(!mouse_touch_enabled)
 		return;
 	// left button for touchpad gestures, others => touchpad click
@@ -655,6 +684,8 @@ void StreamSession::HandleMousePressEvent(QMouseEvent *event)
 
 void StreamSession::HandleMouseReleaseEvent(QMouseEvent *event)
 {
+	if(mouse_look_active)
+		return;
 	if(!mouse_touch_enabled)
 		return;
 	// left button => end of touchpad gesture
@@ -672,6 +703,8 @@ void StreamSession::HandleMouseReleaseEvent(QMouseEvent *event)
 
 void StreamSession::HandleMouseMoveEvent(QMouseEvent *event, qreal width, qreal height)
 {
+	if(mouse_look_active)
+		return;
 	if(!mouse_touch_enabled)
 		return;
 	// left button with move => touchpad gesture, otherwise ignore
@@ -690,8 +723,122 @@ void StreamSession::HandleMouseMoveEvent(QMouseEvent *event, qreal width, qreal 
 	SendFeedbackState();
 }
 
+void StreamSession::SetMouseLookActive(bool active)
+{
+	if(active == mouse_look_active)
+		return;
+	mouse_look_active = active;
+	ResetMouseLook();
+	if(active)
+	{
+		mouse_look_clock.restart();
+		mouse_look_timer->start();
+	}
+	else
+		mouse_look_timer->stop();
+	CHIAKI_LOGI(GetChiakiLog(), "Mouse look %s", active ? "on" : "off");
+}
+
+void StreamSession::ResetMouseLook()
+{
+	mouse_look_acc_x = mouse_look_acc_y = 0;
+	mouse_look_smooth_x = mouse_look_smooth_y = 0.0;
+	bool was_busy = mouse_state.buttons || mouse_state.l2_state || mouse_state.r2_state
+		|| mouse_state.right_x || mouse_state.right_y;
+	chiaki_controller_state_set_idle(&mouse_state);
+	if(was_busy)
+		SendFeedbackState();
+}
+
+void StreamSession::SetMouseButton(uint32_t bit, int analog, bool down)
+{
+	if(analog == 1)
+		mouse_state.l2_state = down ? 0xff : 0;
+	else if(analog == 2)
+		mouse_state.r2_state = down ? 0xff : 0;
+	else if(down)
+		mouse_state.buttons |= bit;
+	else
+		mouse_state.buttons &= ~bit;
+}
+
+void StreamSession::HandleRawMouse(int dx, int dy, uint16_t button_flags)
+{
+	if(!mouse_look_active)
+		return;
+	mouse_look_acc_x += dx;
+	mouse_look_acc_y += dy;
+	if(!button_flags)
+		return;
+
+	// left click = R2, right click = L2, middle click = R3,
+	// back side button = L1, forward side button = R1
+	if(button_flags & MOUSELOOK_LEFT_DOWN)   SetMouseButton(0, 2, true);
+	if(button_flags & MOUSELOOK_LEFT_UP)     SetMouseButton(0, 2, false);
+	if(button_flags & MOUSELOOK_RIGHT_DOWN)  SetMouseButton(0, 1, true);
+	if(button_flags & MOUSELOOK_RIGHT_UP)    SetMouseButton(0, 1, false);
+	if(button_flags & MOUSELOOK_MIDDLE_DOWN) SetMouseButton(CHIAKI_CONTROLLER_BUTTON_R3, 0, true);
+	if(button_flags & MOUSELOOK_MIDDLE_UP)   SetMouseButton(CHIAKI_CONTROLLER_BUTTON_R3, 0, false);
+	if(button_flags & MOUSELOOK_X1_DOWN)     SetMouseButton(CHIAKI_CONTROLLER_BUTTON_L1, 0, true);
+	if(button_flags & MOUSELOOK_X1_UP)       SetMouseButton(CHIAKI_CONTROLLER_BUTTON_L1, 0, false);
+	if(button_flags & MOUSELOOK_X2_DOWN)     SetMouseButton(CHIAKI_CONTROLLER_BUTTON_R1, 0, true);
+	if(button_flags & MOUSELOOK_X2_UP)       SetMouseButton(CHIAKI_CONTROLLER_BUTTON_R1, 0, false);
+	SendFeedbackState();
+}
+
+void StreamSession::MouseLookTick()
+{
+	double dt = (double)mouse_look_clock.restart();
+	dt = std::clamp(dt, 1.0, 50.0);
+
+	// Mouse speed in counts per millisecond, lightly smoothed so single packets don't jitter
+	double vx = mouse_look_acc_x / dt;
+	double vy = mouse_look_acc_y / dt;
+	mouse_look_acc_x = mouse_look_acc_y = 0;
+	mouse_look_smooth_x = mouse_look_smooth_x * mouse_look_smoothing + vx * (1.0 - mouse_look_smoothing);
+	mouse_look_smooth_y = mouse_look_smooth_y * mouse_look_smoothing + vy * (1.0 - mouse_look_smoothing);
+
+	int16_t out_x = 0, out_y = 0;
+	double speed = std::hypot(mouse_look_smooth_x, mouse_look_smooth_y);
+	if(speed > 0.001)
+	{
+		const double full_speed = 4.0; // counts per ms that push the stick all the way at sensitivity 1.0
+		double magnitude = speed * mouse_look_sensitivity / full_speed;
+		if(magnitude >= 0.01)
+		{
+			// Start just past the game's stick deadzone so small movements still turn the camera
+			double out = mouse_look_deadzone + (1.0 - mouse_look_deadzone) * std::min(1.0, std::pow(magnitude, mouse_look_curve));
+			out = std::min(out, 1.0);
+			double x = mouse_look_smooth_x / speed * out;
+			double y = mouse_look_smooth_y / speed * out;
+			if(mouse_look_invert_y)
+				y = -y;
+			out_x = (int16_t)std::clamp(x * 32767.0, -32767.0, 32767.0);
+			out_y = (int16_t)std::clamp(y * 32767.0, -32767.0, 32767.0);
+		}
+		else
+		{
+			mouse_look_smooth_x = mouse_look_smooth_y = 0.0;
+		}
+	}
+
+	if(out_x != mouse_state.right_x || out_y != mouse_state.right_y)
+	{
+		mouse_state.right_x = out_x;
+		mouse_state.right_y = out_y;
+		SendFeedbackState();
+	}
+}
+
 void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
+	// F8 turns mouse look on and off (off = the mouse is a normal cursor / touchpad again)
+	if(event->key() == Qt::Key_F8)
+	{
+		if(event->type() == QEvent::Type::KeyPress && !event->isAutoRepeat())
+			SetMouseLookActive(!mouse_look_active);
+		return;
+	}
 	if(!keyboard_controller_enabled)
 		return;
 	if(key_map.contains(Qt::Key(event->key())) == false)
@@ -1000,6 +1147,7 @@ void StreamSession::DpadSendFeedbackState()
 	chiaki_controller_state_or(&state, &state, &sdeck_state);
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
+	chiaki_controller_state_or(&state, &state, &mouse_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
 
 	if(input_block)
@@ -1056,6 +1204,7 @@ void StreamSession::SendFeedbackState()
 	chiaki_controller_state_or(&state, &state, &sdeck_state);
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
+	chiaki_controller_state_or(&state, &state, &mouse_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
 
 	if(input_block)
