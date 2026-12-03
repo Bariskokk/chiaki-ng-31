@@ -88,12 +88,12 @@ jobs:
 
       - name: Setup shaderc
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $url = ((Invoke-WebRequest -UseBasicParsing -Uri "https://storage.googleapis.com/shaderc/badges/build_link_windows_vs2019_release.html").Content | Select-String -Pattern 'url=(.*)"').Matches.Groups[1].Value
-          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile .\shaderc.zip
-          Expand-Archive -LiteralPath "shaderc.zip" -DestinationPath "."
-          cp "./install/*" "./${{ env.dep_folder }}" -Force -Recurse
-          rm "./install" -r -force
+          Get-ChildItem "${{ env.VULKAN_SDK }}Lib" -Filter "shaderc*"
+          Get-ChildItem "${{ env.VULKAN_SDK }}Bin" -Filter "shaderc*"
+          Copy-Item "${{ env.VULKAN_SDK }}Include\shaderc" "${{ env.dep_folder }}\include" -Recurse -Force
+          Copy-Item "${{ env.VULKAN_SDK }}Lib\shaderc_shared.lib" "${{ env.dep_folder }}\lib" -Force
+          Copy-Item "${{ env.VULKAN_SDK }}Lib\shaderc_combined.lib" "${{ env.dep_folder }}\lib" -Force -ErrorAction SilentlyContinue
+          Copy-Item "${{ env.VULKAN_SDK }}Bin\shaderc_shared.dll" "${{ env.dep_folder }}\bin" -Force
 
       - name: Make build directory
         run: |
