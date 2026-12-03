@@ -99,6 +99,10 @@ jobs:
         run: |
           mkdir build
 
+      - name: Pin CMake 3.31
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: '3.31.6'
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
         with:
